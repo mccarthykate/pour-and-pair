@@ -72,6 +72,12 @@ h1,h2,h3,.rule b,.match .nm,.bw-title{font-family:'Fraunces',Georgia,serif}
 .bw-foot{margin-top:8px;display:grid;gap:6px;font-size:.82rem}
 .bw-total{display:flex;justify-content:space-between;font-weight:600}
 .bw-foot details summary{cursor:pointer;color:var(--wine);font-weight:600}
+.share-row{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.share-btn{border:1px solid var(--wine);background:var(--surface);color:var(--wine);font-weight:600;font-size:.82rem;border-radius:999px;padding:7px 8px;min-height:36px;cursor:pointer}
+.share-btn:hover{background:var(--wine-soft)}
+.share-btn:focus-visible{outline:2px solid var(--wine);outline-offset:2px}
+.share-msg{color:var(--muted);min-height:1em}
+.share-msg:empty{display:none}
 .bw-foot pre{white-space:pre-wrap;font-size:.74rem;margin:6px 0 0;background:var(--surface2);border-radius:8px;padding:8px}
 .bw-btns{display:flex;gap:6px;flex-wrap:wrap}
 

@@ -37,6 +37,38 @@ TOOLTIP_JS <- "
   document.addEventListener('shiny:value', hide);
 })();
 "
+SHARE_JS <- "
+(function(){
+  function text(){ var el = document.getElementById('shoptext'); return el ? el.textContent : ''; }
+  function say(msg){ var m = document.getElementById('sharemsg'); if (m) { m.textContent = msg; clearTimeout(say.t); say.t = setTimeout(function(){ m.textContent = ''; }, 4000); } }
+  function fallbackCopy(t){
+    var ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select();
+    var ok = false; try { ok = document.execCommand('copy'); } catch (e) {} document.body.removeChild(ta); return ok;
+  }
+  function copy(t){
+    if (navigator.clipboard && navigator.clipboard.writeText)
+      return navigator.clipboard.writeText(t).then(function(){ return true; }, function(){ return fallbackCopy(t); });
+    return Promise.resolve(fallbackCopy(t));
+  }
+  window.shopSend = function(how){
+    var t = text(); if (!t) return;
+    if (how === 'share') {
+      if (navigator.share) {
+        navigator.share({ title: \"Trader Joe's shopping list\", text: t }).catch(function(e){ if (e && e.name !== 'AbortError') say('Sharing did not work here. Try Copy.'); });
+      } else {
+        copy(t).then(function(ok){ say(ok ? 'This browser cannot share, so the list was copied instead.' : 'Sharing is not available here.'); });
+      }
+    } else if (how === 'copy') {
+      copy(t).then(function(ok){ say(ok ? 'Copied. Paste it into Notes or a message.' : 'Copying did not work. Open the list below and select it.'); });
+    } else if (how === 'email') {
+      var a = document.createElement('a');
+      a.href = 'mailto:?subject=' + encodeURIComponent(\"Trader Joe's shopping list\") + '&body=' + encodeURIComponent(t);
+      a.target = '_top'; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    }
+  };
+})();
+"
 money <- function(x) sprintf("$%.2f", x)
 # items the nightly Trader Joe's check added in the last 30 days get a "new" badge
 is_new <- function(r) identical(r$source, "auto") && nzchar(r$added) && !is.na(as.Date(r$added, optional = TRUE)) && Sys.Date() - as.Date(r$added) <= 30
@@ -47,7 +79,7 @@ style_name <- function(kind, id) { s <- styles_of(kind); s$name[match(id, s$id)]
 ui <- page_fluid(
   theme = theme,
   title = "Pour & Pair",
-  tags$head(tags$link(rel = "stylesheet", href = paste0("styles.css?v=", as.integer(file.mtime("www/styles.css")))), tags$script(HTML(TOOLTIP_JS))),
+  tags$head(tags$link(rel = "stylesheet", href = paste0("styles.css?v=", as.integer(file.mtime("www/styles.css")))), tags$script(HTML(TOOLTIP_JS)), tags$script(HTML(SHARE_JS))),
   div(class = "page-head px-3 pt-4",
       div(class = "eyebrow", "A beginner's guide to wine and cheese"),
       h1("Pour & Pair"),
@@ -449,14 +481,14 @@ server <- function(input, output, session) {
     p <- plan()
     cks <- sel$cheese; wks <- sel$wine
     rows <- list()
-    push <- function(name, qty, price, size = "") rows[[length(rows) + 1]] <<- data.frame(name = name, qty = qty, price = price, size = size, stringsAsFactors = FALSE)
+    push <- function(name, qty, price, size = "", group = "") rows[[length(rows) + 1]] <<- data.frame(name = name, qty = qty, price = price, size = size, group = group, stringsAsFactors = FALSE)
     for (k in cks) {
       r <- prod_by_key("cheese", k); sz <- size_oz(r$size)
-      push(r$name, if (is.na(sz)) 1 else max(1, ceiling(p$cheese_oz / length(cks) / sz)), r$price, r$size)
+      push(r$name, if (is.na(sz)) 1 else max(1, ceiling(p$cheese_oz / length(cks) / sz)), r$price, r$size, "Cheese")
     }
     for (k in wks) {
       r <- prod_by_key("wine", k)
-      push(r$name, max(1, ceiling(p$bottles / length(wks))), r$price, "750 mL")
+      push(r$name, max(1, ceiling(p$bottles / length(wks))), r$price, "750 mL", "Wine")
     }
     it <- ADDONS[match(addons(), ADDONS$key), ]
     if (nrow(it)) {
@@ -469,7 +501,7 @@ server <- function(input, output, session) {
         if (is_cr[i]) q <- max(1, ceiling(p$pieces * (if (any(is_br)) 0.6 else 1) / sum(is_cr) / 35))
         if (is_br[i]) q <- max(1, ceiling(p$pieces * (if (any(is_cr)) 0.4 else 1) / sum(is_br) / 18))
         if (is_mt[i]) { sz <- size_oz(it$size[i]); q <- max(1, ceiling(p$meat_oz / sum(is_mt) / sz)) }
-        push(it$name[i], q, it$price[i], it$size[i])
+        push(it$name[i], q, it$price[i], it$size[i], it$category[i])
       }
     }
     if (length(rows)) do.call(rbind, rows) else NULL
@@ -490,7 +522,7 @@ server <- function(input, output, session) {
     s <- shop()
     n <- length(cks) + length(wks) + nrow(items)
     total <- if (is.null(s)) 0 else sum(s$qty * s$price)
-    list_txt <- if (is.null(s)) "" else paste0(s$qty, " x ", s$name, if_else_size(s$size), " (", money(s$price), " each)", collapse = "\n")
+    list_txt <- shop_text(s, input$guests, total)
 
     tagList(
       div(class = "bw-head",
@@ -515,11 +547,42 @@ server <- function(input, output, session) {
           })),
           div(class = "bw-foot",
               if (n > 0) div(class = "bw-total", span("About"), span(money(total))),
-              if (n > 0) tags$details(tags$summary("Shopping list"), tags$pre(list_txt)),
+              if (n > 0) div(class = "share-row", `aria-label` = "Send the shopping list",
+                             tags$button(type = "button", class = "share-btn", `data-share` = "share", onclick = "shopSend('share', this)", "Share"),
+                             tags$button(type = "button", class = "share-btn", onclick = "shopSend('copy', this)", "Copy"),
+                             tags$button(type = "button", class = "share-btn", onclick = "shopSend('email', this)", "Email")),
+              if (n > 0) span(class = "share-msg", id = "sharemsg", role = "status", `aria-live` = "polite"),
+              if (n > 0) tags$details(tags$summary("Shopping list"), tags$pre(id = "shoptext", list_txt)),
               div(class = "hint", "Quantities follow your guest count. Website prices; they can differ in store."))))
   })
 }
 
 if_else_size <- function(sz) ifelse(nzchar(sz), paste0(" [", sz, "]"), "")
+
+# "1Lb" -> "1 lb", "11.5Oz" -> "11.5 oz", "12Fl Oz" -> "12 fl oz"; a count of one ("1Each") is dropped
+tidy_size <- function(sz) {
+  out <- tolower(sub("^([0-9.]+)\\s*", "\\1 ", sz))
+  out[grepl("^1 each$", out)] <- ""
+  out
+}
+
+# Plain-text shopping list for a phone: grouped by store section, one "☐" line per item,
+# so it reads as a checklist in Notes, Messages or email.
+shop_text <- function(s, guests, total) {
+  if (is.null(s)) return("")
+  order <- c("Wine", "Cheese", ADDON_CATS)
+  groups <- order[order %in% s$group]
+  body <- vapply(groups, function(g) {
+    r <- s[s$group == g, , drop = FALSE]
+    sz <- tidy_size(r$size)
+    paste0(toupper(g), "\n", paste0("\u2610 ", r$qty, " \u00d7 ", r$name,
+                                      ifelse(nzchar(sz), paste0(" (", sz, ")"), ""),
+                                      " \u00b7 ", money(r$price), " each", collapse = "\n"))
+  }, character(1))
+  paste0("Trader Joe's shopping list (Pour & Pair)\n",
+         if (!is.null(guests)) paste0("For ", guests, " guests \u00b7 ") else "", "about ", money(total), "\n\n",
+         paste(body, collapse = "\n\n"),
+         "\n\nWebsite prices; they can differ in store.")
+}
 
 shinyApp(ui, server)
